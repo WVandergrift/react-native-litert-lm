@@ -115,6 +115,7 @@ export function createLLM(options?: {
         }
       });
     },
+    stopGeneration: native.stopGeneration.bind(native),
     sendMessageWithImage: async (
       ...args: Parameters<typeof native.sendMessageWithImage>
     ) => {

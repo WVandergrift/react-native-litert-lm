@@ -17,6 +17,8 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.ConversationConfig
+import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.SamplerConfig
 import com.margelo.nitro.dev.litert.litertlm.Backend
 import com.margelo.nitro.dev.litert.litertlm.GenerationStats
 import com.margelo.nitro.dev.litert.litertlm.HybridLiteRTLMSpec
@@ -39,15 +41,28 @@ typealias LiteRTMessage = com.google.ai.edge.litertlm.Message
  * response to the conversation history.
  */
 internal class StreamingCallbackListener(
+    private val tag: String,
+    private val promptLength: Int,
+    private val startedAtNanos: Long,
     private val onToken: (String, Boolean) -> Unit,
     private val responseBuilder: StringBuilder,
     private val history: MutableList<Message>,
+    private val wasStopped: () -> Boolean,
+    private val onStats: (GenerationStats) -> Unit,
+    private val onFinished: () -> Unit,
 ) : com.google.ai.edge.litertlm.MessageCallback {
 
-    override fun onMessage(responseMsg: com.google.ai.edge.litertlm.Message) {
-        val chunk = responseMsg.contents.contents
+    override fun onMessage(message: com.google.ai.edge.litertlm.Message) {
+        val chunk = message.contents.contents
             .filterIsInstance<com.google.ai.edge.litertlm.Content.Text>()
             .joinToString("") { it.text }
+
+        Log.d(
+            tag,
+            "Async onMessage: chunkLength=${chunk.length}, contentTypes=${
+                message.contents.contents.joinToString(",") { it::class.java.simpleName }
+            }",
+        )
 
         onToken(chunk, false)
 
@@ -57,15 +72,43 @@ internal class StreamingCallbackListener(
     }
 
     override fun onDone() {
-        onToken("", true)
+        val stopped = wasStopped()
+        val elapsedMs = (System.nanoTime() - startedAtNanos) / 1_000_000.0
         val fullResponse = responseBuilder.toString()
-        history.add(Message(Role.MODEL, fullResponse))
-        Log.d("StreamingCallbackListener", "Streaming done. Length: ${fullResponse.length}")
+        onStats(
+            GenerationStats(
+                promptTokens = promptLength / 4.0,
+                completionTokens = fullResponse.length / 4.0,
+                totalTokens = (promptLength + fullResponse.length) / 4.0,
+                timeToFirstToken = 0.0,
+                totalTime = elapsedMs,
+                tokensPerSecond = if (elapsedMs > 0) (fullResponse.length / 4.0) / (elapsedMs / 1000.0) else 0.0,
+            ),
+        )
+        Log.d(
+            tag,
+            "Async onDone: stopped=$stopped, responseLength=${fullResponse.length}, elapsedMs=${elapsedMs}",
+        )
+        if (!stopped) {
+            history.add(Message(Role.MODEL, fullResponse))
+        }
+        onFinished()
+        onToken("", true)
     }
 
-    override fun onError(t: Throwable) {
-        Log.e("StreamingCallbackListener", "Async generation failed", t)
-        onToken("Error: ${t.message}", true)
+    override fun onError(throwable: Throwable) {
+        Log.e(
+            tag,
+            "Async generation failed after ${(System.nanoTime() - startedAtNanos) / 1_000_000.0}ms",
+            throwable,
+        )
+        val stopped = wasStopped()
+        onFinished()
+        if (stopped) {
+            onToken("", true)
+        } else {
+            onToken("Error: ${throwable.message}", true)
+        }
     }
 }
 
@@ -105,6 +148,12 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
     
     @Volatile
     private var isClosed = false
+
+    @Volatile
+    private var isStreaming = false
+
+    @Volatile
+    private var stopRequested = false
 
     // Conversation history for getHistory()
     // Synchronized to prevent ConcurrentModificationException: history is
@@ -228,9 +277,8 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
             Log.i(TAG, "sendMessage (Promise): $message")
             
             // Blocking inference (safe here because we are in Promise.parallel worker thread)
-            val userMsg = LiteRTMessage.of(text = message)
             val startTime = System.nanoTime()
-            val responseMsg = conversation!!.sendMessage(message = userMsg)
+            val responseMsg = conversation!!.sendMessage(message)
             val elapsedMs = (System.nanoTime() - startTime) / 1_000_000.0
             
             // Extract text
@@ -271,22 +319,53 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
 
         // Add user message to history
         history.add(Message(Role.USER, message))
-        Log.d(TAG, "sendMessageAsync: $message")
+        Log.d(
+            TAG,
+            "sendMessageAsync: promptLength=${message.length}, conversationAlive=${conversation?.isAlive}, historySize=${history.size}",
+        )
+        isStreaming = true
+        stopRequested = false
 
         val fullResponseBuilder = StringBuilder()
+        val startedAtNanos = System.nanoTime()
         
         val listener = StreamingCallbackListener(
+            tag = TAG,
+            promptLength = message.length,
+            startedAtNanos = startedAtNanos,
             onToken = onToken,
             responseBuilder = fullResponseBuilder,
             history = history,
+            wasStopped = { stopRequested },
+            onStats = { stats ->
+                lastStats = stats
+            },
+            onFinished = {
+                isStreaming = false
+                stopRequested = false
+            },
         )
 
         try {
-            val userMsg = LiteRTMessage.of(text = message)
-            conversation!!.sendMessageAsync(message = userMsg, callback = listener)
+            conversation!!.sendMessageAsync(message, listener)
         } catch (e: Exception) {
+            isStreaming = false
+            stopRequested = false
             Log.e(TAG, "Failed to initiate async generation", e)
             onToken("Error: ${e.message}", true)
+        }
+    }
+
+    override fun stopGeneration() {
+        if (!isStreaming) return
+
+        stopRequested = true
+        try {
+            conversation?.cancelProcess()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to stop generation: ${e.message}")
+            isStreaming = false
+            stopRequested = false
         }
     }
 
@@ -521,6 +600,8 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
         synchronized(history) {
             history.clear()
         }
+        isStreaming = false
+        stopRequested = false
         createNewConversation()
     }
 
@@ -583,12 +664,13 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
     override fun close() {
         Log.d(TAG, "Closing resources")
         isClosed = true
+        stopGeneration()
         cleanupInternal()
     }
 
     private fun cleanupInternal() {
         try {
-            conversation = null
+            disposeConversation()
             // Explicitly close engine if it supports it to free native memory immediately
             // Assuming Engine implements AutoCloseable or has close()
             if (engine is AutoCloseable) {
@@ -607,6 +689,16 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
         }
     }
 
+    private fun disposeConversation() {
+        try {
+            conversation?.close()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error closing conversation", e)
+        } finally {
+            conversation = null
+        }
+    }
+
     private fun ensureLoaded() {
         if (engine == null) {
             throw RuntimeException("LiteRTLM: No model loaded. Call loadModel() first.")
@@ -615,22 +707,35 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
 
     private fun createNewConversation() {
         ensureLoaded()
-        // Dispose old conversation if needed
-        conversation = engine!!.createConversation()
-        // Apply system prompt/instruction if set
-        systemPrompt?.let { prompt ->
-            if (prompt.isNotEmpty()) {
-                try {
-                    // Send system instruction as the first turn to prime the conversation.
-                    // LiteRT-LM's Conversation API handles chat template formatting,
-                    // including Gemma's <start_of_turn>system block.
-                    val systemMsg = LiteRTMessage.of(Content.Text(prompt))
-                    conversation!!.sendMessage(message = systemMsg)
-                    Log.i(TAG, "System prompt applied (${prompt.length} chars)")
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to apply system prompt: ${e.message}")
-                }
-            }
+        disposeConversation()
+
+        val samplerConfig = SamplerConfig(
+            topK,
+            topP,
+            temperature,
+            0
+        )
+        val conversationConfig = if (systemPrompt.isNullOrBlank()) {
+            ConversationConfig(
+                Contents.of(""),
+                emptyList(),
+                emptyList(),
+                samplerConfig,
+                false
+            )
+        } else {
+            ConversationConfig(
+                Contents.of(systemPrompt!!),
+                emptyList(),
+                emptyList(),
+                samplerConfig,
+                false
+            )
+        }
+
+        conversation = engine!!.createConversation(conversationConfig)
+        systemPrompt?.takeIf { it.isNotEmpty() }?.let { prompt ->
+            Log.i(TAG, "System instruction configured (${prompt.length} chars)")
         }
     }
 

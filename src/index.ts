@@ -64,6 +64,9 @@ export * from "./hooks";
  *   if (done) console.log('\n--- Done ---');
  * });
  *
+ * // Stop an in-flight stream
+ * llm.stopGeneration();
+ *
  * // Check stats
  * const stats = llm.getStats();
  * console.log(`Generated at ${stats.tokensPerSecond} tokens/sec`);

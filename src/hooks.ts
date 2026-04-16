@@ -28,6 +28,7 @@ export interface UseModelResult {
   downloadProgress: number;
   error: string | null;
   generate: (prompt: string) => Promise<string>;
+  stopGeneration: () => void;
   reset: () => void;
   /**
    * Delete the model file. If no fileName is provided, derives it from
@@ -65,6 +66,7 @@ export function useModel(
   const [downloadProgress, setDownloadProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [memorySummary, setMemorySummary] = useState<MemoryTrackerSummary | null>(null);
+  const generationStoppedRef = useRef(false);
 
   // Destructure config into primitive values for stable dependency arrays.
   // This prevents infinite re-render loops when consumers pass inline config
@@ -161,6 +163,7 @@ export function useModel(
       }
 
       setIsGenerating(true);
+      generationStoppedRef.current = false;
       try {
         return new Promise<string>((resolve, reject) => {
           let fullResponse = "";
@@ -171,7 +174,11 @@ export function useModel(
                 fullResponse += token;
                 if (done) {
                   refreshMemorySummary();
-                  resolve(fullResponse);
+                  if (generationStoppedRef.current) {
+                    reject(new Error("Generation stopped"));
+                  } else {
+                    resolve(fullResponse);
+                  }
                 }
               },
             );
@@ -188,6 +195,15 @@ export function useModel(
     },
     [isReady, refreshMemorySummary],
   );
+
+  const stopGeneration = useCallback(() => {
+    generationStoppedRef.current = true;
+    try {
+      modelRef.current?.stopGeneration();
+    } finally {
+      setIsGenerating(false);
+    }
+  }, []);
 
   const reset = useCallback(() => {
     if (modelRef.current) {
@@ -214,6 +230,7 @@ export function useModel(
     downloadProgress,
     error,
     generate,
+    stopGeneration,
     reset,
     deleteModel,
     load,

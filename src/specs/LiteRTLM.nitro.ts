@@ -199,6 +199,13 @@ export interface LiteRTLM extends HybridObject<{
   ): void;
 
   /**
+   * Stop the current in-flight streaming generation, if one exists.
+   *
+   * Safe to call when no streaming generation is active.
+   */
+  stopGeneration(): void;
+
+  /**
    * Get the current conversation history.
    * @returns Array of messages in the conversation.
    */

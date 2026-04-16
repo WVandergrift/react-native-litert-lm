@@ -234,6 +234,24 @@ function Main() {
         );
       });
 
+      // Test 9b: Cancel streaming
+      let cancelCallbacks = 0;
+      await new Promise<void>((resolve) => {
+        model.sendMessageAsync(
+          "Count slowly from 1 to 100.",
+          (token: string, done: boolean) => {
+            cancelCallbacks++;
+            if (!done && token.trim().length > 0) {
+              model.stopGeneration();
+            }
+            if (done) {
+              log(`Stop generation: ${cancelCallbacks} callbacks`, "success");
+              resolve();
+            }
+          },
+        );
+      });
+
       // Test 10: Memory tracking (real OS-level data)
       if (memoryTracker) {
         const summary = memoryTracker.getSummary();

@@ -81,6 +81,8 @@ public:
     const std::string& message,
     const std::function<void(const std::string&, bool)>& onToken
   ) override;
+
+  void stopGeneration() override;
   
   std::vector<Message> getHistory() override;
   
@@ -110,6 +112,8 @@ private:
   
   // Thread safety
   mutable std::mutex mutex_;
+  std::atomic<bool> isStreaming_{false};
+  std::atomic<bool> stopRequested_{false};
   
   // Configuration - backend
   Backend backend_ = Backend::CPU;
@@ -122,7 +126,6 @@ private:
   double topK_ = 40.0;
   double topP_ = 0.95;
   double maxTokens_ = 1024.0;
-  
   // Helper to ensure model is loaded
   void ensureLoaded() const {
     if (!isLoaded_) {
@@ -156,6 +159,8 @@ private:
     GenerationStats* lastStats;
     std::chrono::steady_clock::time_point startTime;
     int tokenCount;
+    std::atomic<bool>* isStreaming;
+    std::atomic<bool>* stopRequested;
   };
   
   // Static C callback for streaming (no captures needed)
@@ -164,4 +169,3 @@ private:
 };
 
 } // namespace margelo::nitro::litertlm
-

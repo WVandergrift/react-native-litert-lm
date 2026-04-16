@@ -318,9 +318,9 @@ void HybridLiteRTLM::loadModelInternal(
       return false;
     }
     
-    litert_lm_engine_settings_set_max_num_tokens(settings, static_cast<int>(maxTokens_));
     litert_lm_engine_settings_enable_benchmark(settings);
-    
+    litert_lm_engine_settings_set_max_num_tokens(settings, static_cast<int>(maxTokens_));
+
     // Set cache directory to the same directory as the model file
     std::string cacheDir = modelPath.substr(0, modelPath.find_last_of('/'));
     litert_lm_engine_settings_set_cache_dir(settings, cacheDir.c_str());
@@ -471,15 +471,33 @@ std::string HybridLiteRTLM::sendMessageInternal(const std::string& message) {
 void HybridLiteRTLM::streamCallbackFn(void* callback_data, const char* chunk,
                                         bool is_final, const char* error_msg) {
   auto* ctx = static_cast<StreamContext*>(callback_data);
+  const bool wasStopped =
+      ctx->stopRequested != nullptr && ctx->stopRequested->load();
   
   if (error_msg) {
-    // Error occurred — notify JS and clean up
-    ctx->onToken(std::string("Error: ") + error_msg, true);
+    if (ctx->isStreaming != nullptr) {
+      ctx->isStreaming->store(false);
+    }
+    if (ctx->stopRequested != nullptr) {
+      ctx->stopRequested->store(false);
+    }
+    if (wasStopped) {
+      ctx->onToken("", true);
+    } else {
+      ctx->onToken(std::string("Error: ") + error_msg, true);
+    }
     delete ctx;
     return;
   }
   
   if (is_final) {
+    if (ctx->isStreaming != nullptr) {
+      ctx->isStreaming->store(false);
+    }
+    if (ctx->stopRequested != nullptr) {
+      ctx->stopRequested->store(false);
+    }
+
     // Calculate stats
     auto endTime = std::chrono::steady_clock::now();
     double durationMs = std::chrono::duration<double, std::milli>(endTime - ctx->startTime).count();
@@ -491,7 +509,7 @@ void HybridLiteRTLM::streamCallbackFn(void* callback_data, const char* chunk,
     }
     
     // Update history (thread-safe)
-    {
+    if (!wasStopped) {
       std::lock_guard<std::mutex> lock(*ctx->historyMutex);
       ctx->history->push_back(Message{Role::USER, ctx->userMessage});
       ctx->history->push_back(Message{Role::MODEL, ctx->fullResponse});
@@ -506,9 +524,11 @@ void HybridLiteRTLM::streamCallbackFn(void* callback_data, const char* chunk,
     std::string token(chunk);
     // Filter out Gemma control tokens from streamed chunks
     std::string cleaned = stripControlTokens(token);
-    ctx->fullResponse += cleaned;
-    ctx->tokenCount++;
-    if (!cleaned.empty()) {
+    if (!wasStopped) {
+      ctx->fullResponse += cleaned;
+      ctx->tokenCount++;
+    }
+    if (!cleaned.empty() && !wasStopped) {
       ctx->onToken(cleaned, false);
     }
   }
@@ -532,9 +552,13 @@ void HybridLiteRTLM::sendMessageAsync(
   ctxOwner->lastStats = &lastStats_;
   ctxOwner->startTime = std::chrono::steady_clock::now();
   ctxOwner->tokenCount = 0;
+  ctxOwner->isStreaming = &isStreaming_;
+  ctxOwner->stopRequested = &stopRequested_;
   
 #ifdef __APPLE__
   ensureLoaded();
+  isStreaming_.store(true);
+  stopRequested_.store(false);
   
   std::string msgJson = buildTextMessageJson(messageCopy);
   
@@ -550,6 +574,8 @@ void HybridLiteRTLM::sendMessageAsync(
       streamCallbackFn, ctx);
     
     if (result != 0) {
+      isStreaming_.store(false);
+      stopRequested_.store(false);
       delete ctx;
       throw std::runtime_error("LiteRT-LM: Failed to start streaming inference");
     }
@@ -558,6 +584,18 @@ void HybridLiteRTLM::sendMessageAsync(
   // Non-Apple stub
   ctxOwner->onToken("[iOS only] Streaming not available on this platform.", true);
   // ctxOwner auto-deleted by unique_ptr
+#endif
+}
+
+void HybridLiteRTLM::stopGeneration() {
+#ifdef __APPLE__
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!conversation_ || !isStreaming_.load()) {
+    return;
+  }
+
+  stopRequested_.store(true);
+  litert_lm_conversation_cancel_process(conversation_);
 #endif
 }
 
@@ -747,6 +785,8 @@ void HybridLiteRTLM::resetConversation() {
   
   history_.clear();
   lastStats_ = GenerationStats{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  isStreaming_.store(false);
+  stopRequested_.store(false);
   
 #ifdef __APPLE__
   if (isLoaded_ && engine_) {
@@ -827,6 +867,8 @@ void HybridLiteRTLM::close() {
   
   isLoaded_ = false;
   history_.clear();
+  isStreaming_.store(false);
+  stopRequested_.store(false);
   
 #ifdef __APPLE__
   if (conversation_) {
