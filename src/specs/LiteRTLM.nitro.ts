@@ -52,6 +52,13 @@ export interface LLMConfig {
   maxTokens?: number;
 
   /**
+   * Maximum prompt + generation context window to configure on the engine.
+   * Use this when the model supports a larger context than the runtime default.
+   * @default platform/runtime default
+   */
+  contextSize?: number;
+
+  /**
    * Sampling temperature (0.0 = deterministic, 1.0 = creative).
    * @default 0.7
    */

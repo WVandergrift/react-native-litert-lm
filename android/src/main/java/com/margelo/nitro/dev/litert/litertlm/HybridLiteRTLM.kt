@@ -177,6 +177,7 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
     private var topK: Int = 40
     private var topP: Double = 0.95
     private var maxTokens: Int = 1024
+    private var contextSize: Int? = null
     private var systemPrompt: String? = null
 
     override val memorySize: Long
@@ -206,6 +207,7 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
                     cfg.topK?.let { topK = it.toInt() }
                     cfg.topP?.let { topP = it }
                     cfg.maxTokens?.let { maxTokens = it.toInt() }
+                    cfg.contextSize?.let { contextSize = it.toInt() }
                     cfg.systemPrompt?.let { systemPrompt = it }
                 }
     
@@ -238,7 +240,7 @@ class HybridLiteRTLM : HybridLiteRTLMSpec() {
                         backend = lmBackend,
                         visionBackend = lmVisionBackend,
                         audioBackend = lmAudioBackend,
-                        maxNumTokens = maxTokens,
+                        maxNumTokens = contextSize,
                         cacheDir = cacheDirectory
                     )
     

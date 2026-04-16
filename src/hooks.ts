@@ -77,6 +77,7 @@ export function useModel(
   const backend = config?.backend;
   const systemPrompt = config?.systemPrompt;
   const maxTokens = config?.maxTokens;
+  const contextSize = config?.contextSize;
   const temperature = config?.temperature;
   const topK = config?.topK;
   const topP = config?.topP;
@@ -87,11 +88,12 @@ export function useModel(
       ...(backend !== undefined && { backend }),
       ...(systemPrompt !== undefined && { systemPrompt }),
       ...(maxTokens !== undefined && { maxTokens }),
+      ...(contextSize !== undefined && { contextSize }),
       ...(temperature !== undefined && { temperature }),
       ...(topK !== undefined && { topK }),
       ...(topP !== undefined && { topP }),
     }),
-    [backend, systemPrompt, maxTokens, temperature, topK, topP],
+    [backend, systemPrompt, maxTokens, contextSize, temperature, topK, topP],
   );
 
   /**

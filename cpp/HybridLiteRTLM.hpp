@@ -126,6 +126,7 @@ private:
   double topK_ = 40.0;
   double topP_ = 0.95;
   double maxTokens_ = 1024.0;
+  std::optional<double> contextSize_;
   // Helper to ensure model is loaded
   void ensureLoaded() const {
     if (!isLoaded_) {

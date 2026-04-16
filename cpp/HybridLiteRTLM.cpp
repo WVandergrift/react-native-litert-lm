@@ -290,6 +290,9 @@ void HybridLiteRTLM::loadModelInternal(
     if (config->maxTokens.has_value()) {
       maxTokens_ = config->maxTokens.value();
     }
+    if (config->contextSize.has_value()) {
+      contextSize_ = config->contextSize.value();
+    }
     if (config->systemPrompt.has_value()) {
       systemPrompt_ = config->systemPrompt.value();
     }
@@ -319,7 +322,10 @@ void HybridLiteRTLM::loadModelInternal(
     }
     
     litert_lm_engine_settings_enable_benchmark(settings);
-    litert_lm_engine_settings_set_max_num_tokens(settings, static_cast<int>(maxTokens_));
+    if (contextSize_.has_value()) {
+      litert_lm_engine_settings_set_max_num_tokens(
+        settings, static_cast<int>(contextSize_.value()));
+    }
 
     // Set cache directory to the same directory as the model file
     std::string cacheDir = modelPath.substr(0, modelPath.find_last_of('/'));
